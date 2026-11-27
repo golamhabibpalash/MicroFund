@@ -61,6 +61,8 @@ Feature code lives in `Areas/<Feature>/` with `Controllers/`, `Services/`, `DTOs
 
 **Investment math** (total profit, effective current value, return %) is centralized in `Infrastructure/Finance/InvestmentValuation.cs`; reuse it from Dashboard/Investments/Accounts services rather than re-deriving the formulas.
 
+**Profit distribution** spans two areas: `Investments` computes per-project books / lifecycle and interim payouts (`InvestmentLifecycleService`, `InterimProfitService`, `ProjectCostService`, `ProfitDistribution` entity in `AppDbContext`), while `MonthlyProfits` (`MonthlyProfitDistributionService`) handles scheduled monthly distributions. Member holdings are derived from share purchases, not stored directly.
+
 **Rate limiting:** sensitive auth endpoints opt in with `[EnableRateLimiting(RateLimitPolicies.Auth)]` (policy registered in `Program.cs`, name in `Infrastructure/Helpers/RateLimitPolicies.cs`).
 
 **Key rules:**
@@ -90,7 +92,8 @@ src/app/
 ├── shared/        # reusable components, pipes
 ├── layout/        # admin-layout / user-layout shells
 └── <feature>/     # auth, dashboard, investors, investments, payments, accounts,
-                   # cashout, wallet, chat, reports, settings, user-management, profile, logs
+                   # cashout, wallet, chat, reports, settings, user-management,
+                   # profile, logs, monthly-profits
 ```
 
 **Hybrid NgModule + standalone:** the app bootstraps through `AppModule` (`app-module.ts`, `app-routing-module.ts`), and several features have their own `*-module.ts` / `*-routing-module.ts` (16 modules). Most individual components are `standalone: true`. `angular.json` schematics still default to `standalone: false`, so pass `--standalone` when generating, and follow the pattern of the feature you're editing.

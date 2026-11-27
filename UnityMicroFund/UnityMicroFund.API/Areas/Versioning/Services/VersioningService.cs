@@ -405,6 +405,13 @@ public class VersioningService : IVersioningService
                 Improvement("Distributed income and expense entries are locked and excluded from the final settlement"),
                 Improvement("Expenses that exceed income carry forward to the next period"),
                 Improvement("A processed distribution can be cancelled until the first investor is paid")
+            ]),
+
+        new("1.11.1", new DateTime(2026, 11, 27), "Receipt scan reliability",
+            "Scanning a receipt no longer errors out when the image doesn't match the selected bank's layout.",
+            [
+                Fix("Receipt OCR no longer throws \"Specified argument was out of the range\" when a field is missing — it extracts what it can and leaves the rest for you to fill"),
+                Improvement("DBBL / NexusPay amount detection also reads the newer NPSB transfer memo format")
             ])
     ];
 }

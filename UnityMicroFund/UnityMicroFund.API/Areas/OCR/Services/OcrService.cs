@@ -1,7 +1,9 @@
 namespace UnityMicroFund.API.Areas.OCR.Services;
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using UnityMicroFund.API.Areas.OCR.DTOs;
 
 public class OcrService : IOcrService
@@ -163,105 +165,68 @@ public class OcrService : IOcrService
         }
     }
 
+    // Returns the first regex match, or "" when nothing matches — avoids the
+    // ArgumentOutOfRangeException that Regex.Matches(...)[0] throws on no match
+    // (e.g. scanning a receipt whose layout doesn't fit the selected bank).
+    private static string FirstMatch(string text, string pattern, RegexOptions options = RegexOptions.None)
+    {
+        var match = Regex.Match(text, pattern, options);
+        return match.Success ? match.Value : string.Empty;
+    }
+
+    private static decimal ParseAmount(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return 0;
+        }
+
+        var cleaned = value.Replace(",", "");
+        return decimal.TryParse(cleaned, NumberStyles.Number, CultureInfo.InvariantCulture, out var amount)
+            ? amount
+            : 0;
+    }
+
     private void ParseUcbReceipt(string text, OcrScanResponse result)
     {
-        var textLower = text.ToLower();
+        result.Amount = ParseAmount(FirstMatch(text, @"(?<=Amount Paid\s)\d+(\.\d+)?(?=\sBDT)"));
+        result.TransactionId = FirstMatch(text, @"(?<=Transaction ID\s)[A-Z0-9]+");
 
-        decimal extractedAmount = 0;
-        string? extractedDate = null;
-        string? transferFrom = null;
-        string? transferTo = null;
-        string? remarks = null;
-        string? transactionId = null;
+        var dateMatch = Regex.Match(text, @"(\d{1,2}[-]\d{1,2}[-]\d{2,4})", RegexOptions.IgnoreCase);
+        result.TransactionDate = dateMatch.Success ? ParseDate(dateMatch.Groups[1].Value) ?? string.Empty : string.Empty;
 
-        if (extractedAmount == 0)
-        {
-            extractedAmount = Convert.ToDecimal(System.Text.RegularExpressions.Regex.Matches(text, @"(?<=Amount Paid\s)\d+(\.\d+)?(?=\sBDT)")[0].Value);
-        }
-        if (string.IsNullOrEmpty(transactionId))
-        {
-            transactionId = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=Transaction ID\s)[A-Z0-9]+")[0].Value;
-        }
+        result.TransferFrom = FirstMatch(text, @"(?<=Source Account\s)\d+");
+        result.TransferTo = FirstMatch(text, @"(?<=Account\s)\d+");
 
-        var dateMatch = System.Text.RegularExpressions.Regex.Match(text, @"(\d{1,2}[-]\d{1,2}[-]\d{2,4})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (dateMatch.Success)
-        {
-            extractedDate = ParseDate(dateMatch.Groups[1].Value);
-        }
-        if(string.IsNullOrEmpty(transferFrom))
-        {
-            var nexusId = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=Source Account\s)\d+")[0].Value;
-            transferFrom = !string.IsNullOrEmpty(nexusId) ? $"{nexusId}" : null;
-        }
-        if (string.IsNullOrEmpty(transferTo))
-        {            var account = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=Account\s)\d+")[0].Value;
-             transferTo = !string.IsNullOrEmpty(account) ? $"{account}" : null;
-        }   
-        if(string.IsNullOrEmpty(remarks))
-        {
-            var rValue = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=\b)\bNPSB\b")[0].Value;
-            if (!string.IsNullOrEmpty(rValue))
-            {
-                remarks = "Transfer with : " + rValue;
-            }
-        }   
-
-        result.Amount = extractedAmount;
-        result.TransactionDate = extractedDate ?? string.Empty;
-        result.TransferFrom = transferFrom ?? string.Empty;
-        result.TransferTo = transferTo ?? string.Empty;
-        result.TransactionId = transactionId ?? string.Empty;
-        result.Remarks = remarks ?? string.Empty;
+        var npsb = FirstMatch(text, @"\bNPSB\b");
+        result.Remarks = !string.IsNullOrEmpty(npsb) ? "Transfer with : " + npsb : string.Empty;
     }
 
     private void ParseDbblReceipt(string text, OcrScanResponse result)
     {
-        decimal extractedAmount = 0;
-        string? extractedDate = null;
-        string? TransferFrom = null;
-        string? TransferTo = null;
-        string? transactionId = null;
-        string? remarks = null;
-
-        if (extractedAmount == 0)
+        // DBBL "Total Payment BDT" layout; fall back to the "Amount ... BDT" /
+        // "BDT <n>" wording used on the newer NexusPay NPSB transfer memo.
+        var amount = FirstMatch(text, @"(?<=Total Payment BDT\s)[\d,]+(\.\d+)?");
+        if (string.IsNullOrEmpty(amount))
         {
-            extractedAmount = Convert.ToDecimal(System.Text.RegularExpressions.Regex.Matches(text, @"(?<=Total Payment BDT\s)[\d,]+(\.\d+)?")[0].Value.Replace(",", "").Split('.')[0]);
+            amount = FirstMatch(text, @"(?<=Amount\D{0,6})[\d,]+\.\d{2}");
         }
-
-        if (string.IsNullOrEmpty(transactionId))
+        if (string.IsNullOrEmpty(amount))
         {
-            transactionId = System.Text.RegularExpressions.Regex.Matches(text, @"LID[A-Z0-9]+")[0].Value;
+            amount = FirstMatch(text, @"(?<=BDT\s*)[\d,]+(\.\d+)?");
         }
+        result.Amount = ParseAmount(amount);
 
-        var dateMatch = System.Text.RegularExpressions.Regex.Match(text, @"(\d{1,2}[-](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[-]\d{2,4})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (dateMatch.Success)
-        {
-            extractedDate = ParseDate(dateMatch.Groups[1].Value);
-        }
+        result.TransactionId = FirstMatch(text, @"LID[A-Z0-9]+");
 
-        if (string.IsNullOrEmpty(TransferFrom))
-        {
-            var nexusId = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=NexusPay ID\s)\d+")[0].Value;
-            TransferFrom = !string.IsNullOrEmpty(nexusId) ? $"{nexusId}" : null;
-        }
-        if (string.IsNullOrEmpty(TransferTo))
-        {
-            var account = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=Card/Account\s)\d+")[0].Value;
-            TransferTo = !string.IsNullOrEmpty(account) ? $"{account}" : null;
-        }
+        var dateMatch = Regex.Match(text, @"(\d{1,2}[-](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[-]\d{2,4})", RegexOptions.IgnoreCase);
+        result.TransactionDate = dateMatch.Success ? ParseDate(dateMatch.Groups[1].Value) ?? string.Empty : string.Empty;
 
-        var rValue = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=\()[A-Za-z]+(?=\))")[0].Value;
-        if (string.IsNullOrEmpty(remarks) && !string.IsNullOrEmpty(rValue))
-        {
-            remarks = "Transfer with : " + rValue;
-        }
+        result.TransferFrom = FirstMatch(text, @"(?<=NexusPay ID\s)\d+");
+        result.TransferTo = FirstMatch(text, @"(?<=Card/Account\s)\d+");
 
-        result.Amount = extractedAmount;
-        result.TransactionDate = extractedDate ?? string.Empty;
-        result.TransferFrom = TransferFrom ?? string.Empty;
-        result.TransferTo = TransferTo ?? string.Empty;
-        result.Remarks = remarks ?? string.Empty;
-        result.TransactionId = transactionId ?? string.Empty;
+        var rValue = FirstMatch(text, @"(?<=\()[A-Za-z]+(?=\))");
+        result.Remarks = !string.IsNullOrEmpty(rValue) ? "Transfer with : " + rValue : string.Empty;
     }
 
     private void ParsePblReceiptApply(string text, OcrScanResponse result)
@@ -276,7 +241,7 @@ public class OcrService : IOcrService
 
         if (extractedAmount == 0)
         {
-            extractedAmount = Convert.ToDecimal(System.Text.RegularExpressions.Regex.Matches(text, @"(?<=BDT\s)[\d,]+(\.\d+)?")[0].Value.Replace(",", "").Split('.')[0]);
+            extractedAmount = ParseAmount(FirstMatch(text, @"(?<=BDT\s)[\d,]+(\.\d+)?"));
         }
         if (string.IsNullOrEmpty(transactionId))
         {
@@ -325,9 +290,9 @@ public class OcrService : IOcrService
 
         if (string.IsNullOrEmpty(TransferTo))
         {
-            TransferTo = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=No\.)\d+")[0].Value;
+            TransferTo = FirstMatch(text, @"(?<=No\.)\d+");
         }
-        
+
         result.Amount = extractedAmount;
         result.TransactionDate = extractedDate ?? string.Empty;
         result.TransferFrom = TransferFrom ?? string.Empty;
@@ -337,52 +302,17 @@ public class OcrService : IOcrService
     private void ParseEblReceipt(string text, OcrScanResponse result)
     {
 
-        decimal extractedAmount = 0;
-        string? extractedDate = null;
-        string? TransferFrom = null;
-        string? TransferTo = null;
-        string? transactionId = null;
-        string? remarks = null;
+        result.Amount = ParseAmount(FirstMatch(text, @"(?<=BDT\s)[\d,]+(\.\d+)?"));
+        result.TransactionId = FirstMatch(text, @"(?<=REF:\s*)\d+");
 
-        if (extractedAmount == 0)
-        {
-            extractedAmount = Convert.ToDecimal(System.Text.RegularExpressions.Regex.Matches(text, @"(?<=BDT\s)[\d,]+(\.\d+)?")[0].Value
-                 .Replace(",", "").Split('.')[0]);
-        }
+        var dateMatch = Regex.Match(text, @"(\d{1,2}[-](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[-]\d{2,4})", RegexOptions.IgnoreCase);
+        result.TransactionDate = dateMatch.Success ? ParseDate(dateMatch.Groups[1].Value) ?? string.Empty : string.Empty;
 
-        if (string.IsNullOrEmpty(transactionId))
-        {
-            transactionId = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=REF:\s*)\d+")[0].Value;
-        }
+        result.TransferFrom = FirstMatch(text, @"(?<=Acc\s)\d+\*+\d+");
+        result.TransferTo = FirstMatch(text, @"(?<=No\.)\d+");
 
-        var dateMatch = System.Text.RegularExpressions.Regex.Match(text, @"(\d{1,2}[-](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[-]\d{2,4})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (dateMatch.Success)
-        {
-            extractedDate = ParseDate(dateMatch.Groups[1].Value);
-        }
-
-        if (string.IsNullOrEmpty(TransferFrom))
-        {
-            var tFrom = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=Acc\s)\d+\*+\d+")[0].Value;
-            TransferFrom = !string.IsNullOrEmpty(tFrom) ? $"{tFrom}" : null;
-        }
-        if (string.IsNullOrEmpty(TransferTo))
-        {
-            TransferTo = System.Text.RegularExpressions.Regex.Matches(text, @"(?<=No\.)\d+")[0].Value;
-        }
-
-        var rValue = System.Text.RegularExpressions.Regex.Matches(text, @"\bBEFTN\b")[0].Value;
-        if (string.IsNullOrEmpty(remarks) && !string.IsNullOrEmpty(rValue))
-        {
-            remarks = "Transfer with : " + rValue;
-        }
-
-        result.Amount = extractedAmount;
-        result.TransactionDate = extractedDate ?? string.Empty;
-        result.TransferFrom = TransferFrom ?? string.Empty;
-        result.TransferTo = TransferTo ?? string.Empty;
-        result.Remarks = remarks ?? string.Empty;
-        result.TransactionId = transactionId ?? string.Empty;
+        var rValue = FirstMatch(text, @"\bBEFTN\b");
+        result.Remarks = !string.IsNullOrEmpty(rValue) ? "Transfer with : " + rValue : string.Empty;
     }
     private void ParsePblReceipt(string text, OcrScanResponse result)
     {
@@ -391,8 +321,8 @@ public class OcrService : IOcrService
 
     private void ParseGenericReceipt(string text, OcrScanResponse result)
     {
-        var numbers = System.Text.RegularExpressions.Regex.Matches(text, @"(\d+)")
-            .Select(m => decimal.Parse(m.Value))
+        var numbers = Regex.Matches(text, @"(\d+)")
+            .Select(m => decimal.TryParse(m.Value, out var n) ? n : 0)
             .Where(n => n > 100 && n < 10000000)
             .ToList();
 
